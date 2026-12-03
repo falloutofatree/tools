@@ -67,12 +67,11 @@ Key behaviors:
 
 ## Development
 
-Type checking and tests need dev dependencies (`typescript`, `@types/node`); runtime does not.
+Type checking needs dev dependencies (`typescript`, `@types/node`); runtime does not.
 
 ```bash
 npm install
 npm run typecheck
-npm test
 ```
 
 `scripts/*.ts` must use only erasable TypeScript syntax (no `enum`, `namespace`, or parameter properties) so Node can strip the types without a build. `tsconfig.json` enforces this with `erasableSyntaxOnly`.
