@@ -1,4 +1,4 @@
-# trello-board-peek `v1.0.0 · 2026-05-18`
+# trello-board-peek `v2.0.0 · 2026-12-03`
 
 Peek at a Trello board: list its open cards grouped by list, optionally filtered by one list or by due date. Read-only, no caching.
 
@@ -12,9 +12,13 @@ Adds three slash commands:
 
 Also bundles a `trello-board-peek` skill for natural-language discovery ("what's on my Trello board?").
 
+## Requirements
+
+Node.js >= 22.18. The script is TypeScript run directly by Node's built-in type stripping, with no runtime dependencies and no build or install step.
+
 ## Credentials
 
-Reads `TRELLO_API_KEY`, `TRELLO_TOKEN`, and (optional) `TRELLO_DEFAULT_BOARD` from `os.environ`. Set them in your shell init — `~/.zshenv` is sourced by non-interactive shells, which is what slash command bash invocations run as:
+Reads `TRELLO_API_KEY`, `TRELLO_TOKEN`, and (optional) `TRELLO_DEFAULT_BOARD` from `process.env`. Set them in your shell init — `~/.zshenv` is sourced by non-interactive shells, which is what slash command bash invocations run as:
 
 ```bash
 export TRELLO_API_KEY="..."
@@ -28,28 +32,28 @@ Get the API key and token from a Power-Up at https://trello.com/power-ups/admin.
 
 ## Script reference
 
-Source: `scripts/list_cards.py`. Run it directly with `--help` for the full flag list.
+Source: `scripts/list_cards.ts` (entry point) and `scripts/lib.ts` (logic). Run it directly with `--help` for the full flag list.
 
 Common invocations:
 
 ```bash
 # Default board, all lists
-python3 scripts/list_cards.py
+node scripts/list_cards.ts
 
 # Explicit board (overrides TRELLO_DEFAULT_BOARD)
-python3 scripts/list_cards.py "https://trello.com/b/NfmI6req"
+node scripts/list_cards.ts "https://trello.com/b/NfmI6req"
 
 # One list (case-insensitive substring match)
-python3 scripts/list_cards.py --list "Critical Path"
+node scripts/list_cards.ts --list "Critical Path"
 
 # Cards due within N days, overdue items in a banner at top
-python3 scripts/list_cards.py --due-within 7
+node scripts/list_cards.ts --due-within 7
 
 # --due-within alone defaults to 7
-python3 scripts/list_cards.py --due-within
+node scripts/list_cards.ts --due-within
 
 # Combine: due-soon items on a single list
-python3 scripts/list_cards.py --list "This week" --due-within 14
+node scripts/list_cards.ts --list "This week" --due-within 14
 ```
 
 Key behaviors:
@@ -59,3 +63,15 @@ Key behaviors:
 - Read-only; never mutates the board.
 - Archived/closed lists and cards are excluded.
 - One API call per invocation. Trello rate limits: 300 req/10s per key, 100 req/10s per token.
+
+## Development
+
+Type checking and tests need dev dependencies (`typescript`, `@types/node`); runtime does not.
+
+```bash
+npm install
+npm run typecheck
+npm test
+```
+
+`scripts/*.ts` must use only erasable TypeScript syntax (no `enum`, `namespace`, or parameter properties) so Node can strip the types without a build. `tsconfig.json` enforces this with `erasableSyntaxOnly`.

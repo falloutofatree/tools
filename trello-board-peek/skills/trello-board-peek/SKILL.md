@@ -5,7 +5,7 @@ description: Triggers when the user asks for Trello board content in natural lan
 
 # Trello Board Peek
 
-Run the script at `${CLAUDE_PLUGIN_ROOT}/scripts/list_cards.py` with flags appropriate to the user's intent. See `README.md` in the plugin root for the canonical flag and output reference, or invoke the script with `--help`.
+Run the script at `${CLAUDE_PLUGIN_ROOT}/scripts/list_cards.ts` (with `node`; requires Node.js >= 22.18, no install step) with flags appropriate to the user's intent. See `README.md` in the plugin root for the canonical flag and output reference, or invoke the script with `--help`.
 
 **Tooling**: invoke on the user's local shell (Desktop Commander or equivalent host-execution tool), NOT the workspace sandbox. The script reads `TRELLO_API_KEY` / `TRELLO_TOKEN` from the user's shell environment and makes outbound HTTPS calls to `api.trello.com`, both of which are typically unavailable inside the workspace sandbox.
 
