@@ -178,16 +178,35 @@ describe("main", () => {
     assert.equal(r.err, `error: API error 500: ${"x".repeat(300)}\n`);
   });
 
+  it("sends credentials in the Authorization header, not the URL", async () => {
+    let url = "";
+    let auth: string | null = null;
+    const capture = (async (u: string, init?: RequestInit) => {
+      url = u;
+      auth = new Headers(init?.headers).get("authorization");
+      return new Response(JSON.stringify(fixture()), { status: 200 });
+    }) as unknown as typeof fetch;
+    assert.equal((await runMain([], capture)).code, 0);
+    assert.equal(auth, 'OAuth oauth_consumer_key="k-secret", oauth_token="t-secret"');
+    assert.doesNotMatch(url, /secret|key=|token=/);
+    assert.match(url, /^https:\/\/api\.trello\.com\/1\/boards\/AbCdEf12\?lists=open&/);
+  });
+
+  it("rejects header-unsafe credentials without echoing them", async () => {
+    for (const bad of ['a"b', "a b", "a\nb"]) {
+      const r = await runMain([], fakeFetch(200, {}), { ...ENV, TRELLO_TOKEN: bad });
+      assert.equal(r.code, 1);
+      assert.equal(r.err, "error: invalid character in env var(s): TRELLO_TOKEN (spaces, quotes and control characters are not allowed).\n");
+    }
+  });
+
   it("reports network errors without leaking credentials", async () => {
-    let calledWith = "";
-    const failing = (async (url: string) => {
-      calledWith = url;
+    const failing = (async () => {
       throw new TypeError("fetch failed", { cause: new Error("getaddrinfo ENOTFOUND api.trello.com") });
     }) as unknown as typeof fetch;
     const r = await runMain([], failing);
     assert.equal(r.code, 1);
     assert.equal(r.err, "error: network error: getaddrinfo ENOTFOUND api.trello.com\n");
-    assert.match(calledWith, /key=k-secret/);
     assert.doesNotMatch(r.err, /secret/);
   });
 

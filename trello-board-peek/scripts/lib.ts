@@ -12,6 +12,8 @@ export const API_BASE = "https://api.trello.com/1";
 const SHORT_LINK_RE = /(?:trello\.com\/b\/)?([A-Za-z0-9_-]{6,})/;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_DUE_WITHIN = 7;
+// Printable ASCII except space and double quote.
+const HEADER_SAFE_RE = /^[!#-~]+$/;
 
 export interface TrelloLabel {
   name?: string;
@@ -92,7 +94,25 @@ export function getCredentials(env: NodeJS.ProcessEnv): { key: string; token: st
     .filter(([, v]) => !v)
     .map(([n]) => n);
   if (missing.length) throw new CliError(`missing env var(s): ${missing.join(", ")}.`);
+  // Values go inside a quoted header; reject anything that could break it.
+  // Name the variable only, never echo the value.
+  const malformed = (
+    [
+      ["TRELLO_API_KEY", key],
+      ["TRELLO_TOKEN", token],
+    ] as const
+  )
+    .filter(([, v]) => !HEADER_SAFE_RE.test(v))
+    .map(([n]) => n);
+  if (malformed.length) {
+    throw new CliError(`invalid character in env var(s): ${malformed.join(", ")} (spaces, quotes and control characters are not allowed).`);
+  }
   return { key, token };
+}
+
+/** Trello key+token auth via header, so credentials never appear in the URL. */
+export function authHeader(key: string, token: string): string {
+  return `OAuth oauth_consumer_key="${key}", oauth_token="${token}"`;
 }
 
 /** One call: board metadata + open lists + open cards on each list. */
@@ -108,19 +128,16 @@ export async function fetchBoard(
     cards: "open",
     card_fields: "name,idList,due,shortUrl,labels",
     fields: "name,shortUrl",
-    key,
-    token,
   });
   const url = `${API_BASE}/boards/${encodeURIComponent(shortLink)}?${params}`;
 
   let resp: Response;
   try {
     resp = await fetchImpl(url, {
-      headers: { Accept: "application/json" },
+      headers: { Accept: "application/json", Authorization: authHeader(key, token) },
       signal: AbortSignal.timeout(20_000),
     });
   } catch (err) {
-    // Never echo the URL: it carries the key and token.
     throw new CliError(`network error: ${describeNetworkError(err)}`);
   }
 
