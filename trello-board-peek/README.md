@@ -14,7 +14,9 @@ Also bundles a `trello-board-peek` skill for natural-language discovery ("what's
 
 ## Requirements
 
-Node.js >= 22.18. The script is TypeScript run directly by Node's built-in type stripping, with no runtime dependencies and no build or install step.
+Node.js 22.18+ on the 22 line, or 24.3+. The script is TypeScript run directly by Node's built-in type stripping, with no runtime dependencies and no build or install step. (Node 24.0-24.2 also work but print an experimental warning. Node 23 is end-of-life and unsupported.)
+
+Behind an HTTPS proxy: Node's `fetch` ignores `HTTPS_PROXY` unless you also set `NODE_USE_ENV_PROXY=1` (Node 22.21+ / 24.5+).
 
 ## Credentials
 

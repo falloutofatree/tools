@@ -12,6 +12,7 @@ export const API_BASE = "https://api.trello.com/1";
 const SHORT_LINK_RE = /(?:trello\.com\/b\/)?([A-Za-z0-9_-]{6,})/;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_DUE_WITHIN = 7;
+const TIMEOUT_MS = 20_000;
 // Printable ASCII except space and double quote.
 const HEADER_SAFE_RE = /^[!#-~]+$/;
 
@@ -131,31 +132,58 @@ export async function fetchBoard(
   });
   const url = `${API_BASE}/boards/${encodeURIComponent(shortLink)}?${params}`;
 
-  let resp: Response;
-  try {
-    resp = await fetchImpl(url, {
-      headers: { Accept: "application/json", Authorization: authHeader(key, token) },
-      signal: AbortSignal.timeout(20_000),
-    });
-  } catch (err) {
-    throw new CliError(`network error: ${describeNetworkError(err)}`);
-  }
-
-  if (!resp.ok) {
-    if (resp.status === 401) {
-      throw new CliError("401 Unauthorized: check TRELLO_API_KEY/TRELLO_TOKEN and board access.");
-    }
-    if (resp.status === 404) {
-      throw new CliError(`404: board '${shortLink}' not found or inaccessible.`);
-    }
-    const body = (await resp.text().catch(() => "")).slice(0, 300);
-    throw new CliError(`API error ${resp.status}: ${body}`);
-  }
+  // Like Python's urlopen(timeout=20), the limit applies to each wait (connect,
+  // headers, every body chunk), not to the whole download.
+  const ac = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const arm = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => ac.abort(new DOMException("timed out", "TimeoutError")), TIMEOUT_MS);
+  };
 
   try {
-    return (await resp.json()) as Board;
-  } catch {
-    throw new CliError("API returned a response that is not valid JSON.");
+    let resp: Response;
+    let text: string;
+    try {
+      arm();
+      resp = await fetchImpl(url, {
+        headers: { Accept: "application/json", Authorization: authHeader(key, token) },
+        signal: ac.signal,
+      });
+      if (resp.status === 401) {
+        throw new CliError("401 Unauthorized: check TRELLO_API_KEY/TRELLO_TOKEN and board access.");
+      }
+      if (resp.status === 404) {
+        throw new CliError(`404: board '${shortLink}' not found or inaccessible.`);
+      }
+      text = await readBody(resp, arm);
+    } catch (err) {
+      if (err instanceof CliError) throw err;
+      throw new CliError(`network error: ${describeNetworkError(err)}`);
+    }
+
+    if (!resp.ok) throw new CliError(`API error ${resp.status}: ${text.slice(0, 300)}`);
+    try {
+      return JSON.parse(text) as Board;
+    } catch {
+      throw new CliError("API returned a response that is not valid JSON.");
+    }
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Read the body as UTF-8, re-arming the idle timeout on every chunk. */
+async function readBody(resp: Response, arm: () => void): Promise<string> {
+  if (!resp.body) return "";
+  const reader = resp.body.getReader();
+  const decoder = new TextDecoder();
+  let text = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return text + decoder.decode();
+    arm();
+    text += decoder.decode(value, { stream: true });
   }
 }
 
@@ -309,16 +337,32 @@ export interface CliArgs {
 }
 
 const INT_RE = /^\s*[+-]?\d+\s*$/;
-const NEGATIVE_NUMBER_RE = /^-\d+$/;
+// argparse treats these dash-leading tokens as values, not options.
+const NEGATIVE_NUMBER_RE = /^-\d+$|^-\d*\.\d+$/;
+const VALUE_OPTIONS: Readonly<Record<string, "list" | "due-within">> = {
+  "-l": "list",
+  "--list": "list",
+  "-d": "due-within",
+  "--due-within": "due-within",
+};
+
+/** argparse's rule for whether the token after an option is that option's value. */
+function isValueToken(tok: string | undefined): tok is string {
+  if (tok === undefined) return false;
+  if (tok === "" || tok === "-" || !tok.startsWith("-")) return true;
+  if (NEGATIVE_NUMBER_RE.test(tok)) return true;
+  return tok.includes(" ") && !/^--?[a-z-]+=/.test(tok);
+}
 
 /**
- * `--due-within` takes an optional value (argparse nargs="?"), which
- * util.parseArgs can't express. Fill in the default when the flag is last or
- * followed by another option, so `--due-within` alone means 7. A negative
- * number is kept as the value (as argparse does), inlined so parseArgs doesn't
- * reject it as an ambiguous option-like value.
+ * Rewrite argv so util.parseArgs matches argparse:
+ * - `--due-within` takes an optional value (nargs="?"): alone, or before
+ *   another option, it means 7.
+ * - Values that start with a dash (`--list "-- Icebox --"`, `-d -3`) are kept,
+ *   inlined as `--opt=value` so parseArgs doesn't reject them as ambiguous.
+ * - `-l=NAME` / `-d=N` split on '=' as argparse does.
  */
-function fillOptionalDueWithin(argv: readonly string[]): string[] {
+function normalizeArgv(argv: readonly string[]): string[] {
   const out: string[] = [];
   for (let i = 0; i < argv.length; i++) {
     const tok = argv[i]!;
@@ -326,16 +370,24 @@ function fillOptionalDueWithin(argv: readonly string[]): string[] {
       out.push(...argv.slice(i));
       break;
     }
-    if (tok !== "-d" && tok !== "--due-within") {
+    const short = /^-([ld])=(.*)$/s.exec(tok);
+    if (short) {
+      out.push(`--${VALUE_OPTIONS[`-${short[1]}`]}=${short[2]}`);
+      continue;
+    }
+    const name = VALUE_OPTIONS[tok];
+    if (!name) {
       out.push(tok);
       continue;
     }
     const next = argv[i + 1];
-    if (next === undefined || (next.startsWith("-") && !NEGATIVE_NUMBER_RE.test(next))) {
+    if (isValueToken(next)) {
+      out.push(`--${name}=${next}`);
+      i++;
+    } else if (name === "due-within") {
       out.push(`--due-within=${DEFAULT_DUE_WITHIN}`);
     } else {
-      out.push(`--due-within=${next}`);
-      i++;
+      out.push(tok); // parseArgs reports the missing value
     }
   }
   return out;
@@ -345,7 +397,7 @@ export function parseCliArgs(argv: readonly string[]): CliArgs {
   let parsed;
   try {
     parsed = parseArgs({
-      args: fillOptionalDueWithin(argv),
+      args: normalizeArgv(argv),
       allowPositionals: true,
       strict: true,
       options: {
