@@ -108,7 +108,7 @@ export async function getCustomerRevenue({ customer_id, date_from, date_to }: Ar
     for await (const inv of cli().invoices({ contactId: customer_id, statuses: ["PAID"], dateFrom: df, dateTo: dt })) {
       n += 1;
       // Numbers arrive as raw JSON holding Python's str(float); unparseable Totals are skipped.
-      const d = dec(String(inv.Total?.rawJSON ?? inv.Total ?? ""));
+      const t = inv.Total, d = dec(typeof t === "string" ? t : typeof t?.rawJSON === "string" ? t.rawJSON : "");
       if (d) total = add(total, d);
     }
   } catch (e) { return caught(e, true); }
