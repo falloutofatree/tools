@@ -2,7 +2,11 @@
 // All diagnostics go to stderr: stdout is the MCP JSON-RPC channel.
 
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import {
+  closeSync, existsSync, fchmodSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, statSync,
+  unlinkSync, writeSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -18,7 +22,9 @@ const CONNECTIONS_URL = "https://api.xero.com/connections";
 const API_BASE = "https://api.xero.com/api.xro/2.0";
 export const DEFAULT_PAGE_SIZE = 100;
 const MAX_PAGE_SIZE = 1000;
-const TIMEOUT_MS = 30_000;
+const TIMEOUT_MS = 30_000; // per phase: until response headers, then between body chunks
+const LOCK_STALE_MS = 120_000;
+export const INIT_CMD = "node src/init.ts";
 
 // Error classes mirror the Python exception types the tools catch (RuntimeError, ValueError).
 export class RuntimeErr extends Error {}
@@ -107,21 +113,73 @@ export function settings() {
 
 // ---- HTTP and auth ----
 
-/** fetch with Python httpx's defaults: 30s timeout, no redirect following. */
-export const http = (url: string, init: RequestInit = {}) =>
-  fetch(url, { redirect: "manual", signal: AbortSignal.timeout(TIMEOUT_MS), ...init });
+/** fetch + full body read, no redirect following. Times out after 30s without progress
+ *  (waiting for headers, or between body chunks), like httpx's per-phase timeouts. */
+export async function http(url: string, init: RequestInit = {}) {
+  const ac = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const arm = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => ac.abort(new DOMException("timed out", "TimeoutError")), TIMEOUT_MS);
+  };
+  arm();
+  try {
+    const res = await fetch(url, { redirect: "manual", signal: ac.signal, ...init });
+    const dec = new TextDecoder();
+    let text = "";
+    for await (const chunk of res.body ?? []) { arm(); text += dec.decode(chunk, { stream: true }); }
+    return { status: res.status, headers: res.headers, text: text + dec.decode() };
+  } finally { clearTimeout(timer); }
+}
 
+const sleep = (s: number) => new Promise((r) => setTimeout(r, s * 1000));
 export const basicAuth = (cid: string, cs: string) => "Basic " + Buffer.from(`${cid}:${cs}`).toString("base64");
 
 type Tokens = { access_token: string; refresh_token: string; expires_at: number };
 
-/** Atomic write to the token store (tmp file, chmod 0600, rename). */
+/** Atomic, durable write to the token store: unique tmp file created 0600, fsync, rename. */
 export function saveTokens(path: string, t: Tokens) {
   mkdirSync(dirname(path), { recursive: true });
-  const tmp = path + ".tmp";
-  writeFileSync(tmp, pyDump({ ...t, expires_at: JSON.rawJSON(pyFloat(t.expires_at)) }));
-  try { chmodSync(tmp, 0o600); } catch {}
+  const tmp = `${path}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+  const fd = openSync(tmp, "wx", 0o600);
+  try {
+    try { fchmodSync(fd, 0o600); } catch {} // in case umask stripped bits
+    writeSync(fd, pyDump({ ...t, expires_at: JSON.rawJSON(pyFloat(t.expires_at)) }));
+    fsyncSync(fd);
+  } catch (e) {
+    closeSync(fd);
+    unlinkSync(tmp);
+    throw e;
+  }
+  closeSync(fd);
   renameSync(tmp, path);
+  try { const d = openSync(dirname(path), "r"); try { fsyncSync(d); } finally { closeSync(d); } } catch {}
+}
+
+const readStore = (path: string) => { try { return JSON.parse(readFileSync(path, "utf8")); } catch { return null; } };
+const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch (e) { return (e as any).code === "EPERM"; } };
+
+/** Cross-process lock on the token store (O_EXCL lock file holding our pid). A lock whose
+ *  holder is gone, or older than 2 min, is taken over. Serializes refreshes between processes. */
+export async function withStoreLock<T>(path: string, fn: () => Promise<T>): Promise<T> {
+  const lock = path + ".lock";
+  mkdirSync(dirname(path), { recursive: true });
+  while (true) {
+    try {
+      const fd = openSync(lock, "wx", 0o600);
+      writeSync(fd, String(process.pid));
+      closeSync(fd);
+      break;
+    } catch (e) {
+      if ((e as any).code !== "EEXIST") throw e;
+      try {
+        const pid = Number(readFileSync(lock, "utf8"));
+        if ((pid && !alive(pid)) || Date.now() - statSync(lock).mtimeMs > LOCK_STALE_MS) unlinkSync(lock);
+      } catch {}
+      await sleep(0.1);
+    }
+  }
+  try { return await fn(); } finally { try { unlinkSync(lock); } catch {} }
 }
 
 /** FIFO async semaphore; n=1 is a lock (asyncio.Semaphore / asyncio.Lock). */
@@ -142,15 +200,17 @@ class Gate {
 export class XeroAuth {
   s = settings();
   tenant = this.s.tenantId;
+  tenantP: Promise<string> | null = null;
   lock = new Gate(1);
   tokens: Tokens;
+  seen: unknown; // refresh_token last read from or written to disk by this process
 
   constructor() {
     // Load tokens from disk; fall back to the env-var bootstrap.
-    let t = null;
-    try { if (existsSync(this.s.store)) t = JSON.parse(readFileSync(this.s.store, "utf8")); } catch {}
+    let t = existsSync(this.s.store) ? readStore(this.s.store) : null;
+    this.seen = t?.refresh_token;
     if (t == null) {
-      if (!this.s.refreshToken) throw new RuntimeErr("No refresh token; run xero-deep-init.");
+      if (!this.s.refreshToken) throw new RuntimeErr(`No refresh token; run ${INIT_CMD}.`);
       t = { refresh_token: this.s.refreshToken, access_token: "", expires_at: 0 };
     }
     this.tokens = t;
@@ -164,9 +224,8 @@ export class XeroAuth {
       headers: { Authorization: basicAuth(this.s.cid, this.s.cs), "Content-Type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: key(this.tokens, "refresh_token") }),
     });
-    const text = await r.text();
-    if (r.status !== 200) throw new RuntimeErr(`Refresh failed: HTTP ${r.status} ${cut(text, 200)}`);
-    const d = JSON.parse(text), exp = Number(d.expires_in ?? 1800);
+    if (r.status !== 200) throw new RuntimeErr(`Refresh failed: HTTP ${r.status} ${cut(r.text, 200)}`);
+    const d = JSON.parse(r.text), exp = Number(d.expires_in ?? 1800);
     // Validate everything before replacing the in-memory tokens (Python raises first, too).
     if (!Number.isFinite(exp)) throw new ValueErr(`could not convert string to float: ${pyRepr(String(d.expires_in))}`);
     this.tokens = {
@@ -175,26 +234,43 @@ export class XeroAuth {
       expires_at: Date.now() / 1000 + exp,
     };
     saveTokens(this.s.store, this.tokens);
+    this.seen = this.tokens.refresh_token;
   }
 
-  /** Single-flight: concurrent callers queue on the lock and reuse the refreshed token. */
-  accessToken(force = false): Promise<string> {
+  /** Single-flight: concurrent callers queue on the lock and reuse the refreshed token.
+   *  `rejected` is an access token that got a 401: refresh only if it is still the current one.
+   *  Under the cross-process lock, first adopt a set another process may have rotated in. */
+  accessToken(rejected?: string): Promise<string> {
     return this.lock.run(async () => {
-      if (force || (this.tokens.expires_at ?? 0) - 60 < Date.now() / 1000) await this.refresh();
+      const due = () => (this.tokens.expires_at ?? 0) - 60 < Date.now() / 1000 || this.tokens.access_token === rejected;
+      if (due()) {
+        await withStoreLock(this.s.store, async () => {
+          // Adopt only a set another process wrote since we last touched the store; if our own
+          // save failed, memory holds the newer token and the disk copy is already revoked.
+          const disk = readStore(this.s.store);
+          if (typeof disk?.refresh_token === "string" && disk.refresh_token !== this.seen) {
+            this.tokens = disk;
+            this.seen = disk.refresh_token;
+          }
+          if (due()) await this.refresh();
+        });
+      }
       return key(this.tokens, "access_token");
     });
   }
 
-  async tenantId(): Promise<string> {
-    if (this.tenant) return this.tenant;
-    const r = await http(CONNECTIONS_URL, {
-      headers: { Authorization: `Bearer ${await this.accessToken()}`, Accept: "application/json" },
-    });
-    const text = await r.text();
-    if (r.status !== 200) throw new RuntimeErr(`Tenants lookup failed: HTTP ${r.status}`);
-    const conns = JSON.parse(text);
-    if (!conns?.length) throw new RuntimeErr("No Xero tenants connected; re-run xero-deep-init.");
-    return (this.tenant = key(conns[0], "tenantId"));
+  /** Single-flight tenant lookup; a failure is not cached. */
+  tenantId(): Promise<string> {
+    if (this.tenant) return Promise.resolve(this.tenant);
+    return (this.tenantP ??= (async () => {
+      const r = await http(CONNECTIONS_URL, {
+        headers: { Authorization: `Bearer ${await this.accessToken()}`, Accept: "application/json" },
+      });
+      if (r.status !== 200) throw new RuntimeErr(`Tenants lookup failed: HTTP ${r.status}`);
+      const conns = JSON.parse(r.text);
+      if (!conns?.length) throw new RuntimeErr(`No Xero tenants connected; re-run ${INIT_CMD}.`);
+      return (this.tenant = key(conns[0], "tenantId"));
+    })().finally(() => { this.tenantP = null; }));
   }
 }
 
@@ -203,7 +279,6 @@ export class XeroAuth {
 export type Ymd = { y: number; m: number; d: number };
 type Params = Record<string, string | number>;
 type Page = { page?: number | null; pageSize?: number };
-const sleep = (s: number) => new Promise((r) => setTimeout(r, s * 1000));
 const esc = (v: string) => v.replaceAll('"', '""');
 const clamp = (n: number) => Math.max(1, Math.min(Math.trunc(n), MAX_PAGE_SIZE));
 
@@ -219,14 +294,14 @@ export class XeroClient {
         const res = await http(`${API_BASE}${path}?${qs}`, {
           headers: { Authorization: `Bearer ${tok}`, "Xero-tenant-id": tid, Accept: "application/json" },
         });
-        return { status: res.status, retryAfter: res.headers.get("Retry-After"), text: await res.text() };
+        return { tok, status: res.status, retryAfter: res.headers.get("Retry-After"), text: res.text };
       } catch (e) {
         if ((e as Error)?.name === "TimeoutError") throw new XeroError(`timeout: ${(e as Error).message}`);
         throw e;
       }
     });
     if (r.status === 401 && attempt === 0) {
-      await this.auth.accessToken(true);
+      await this.auth.accessToken(r.tok);
       return this.request(path, params, attempt + 1);
     }
     if (r.status === 429) {

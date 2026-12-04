@@ -3,7 +3,7 @@
 
 import { createHash, randomBytes } from "node:crypto";
 import { createServer } from "node:http";
-import { RuntimeErr, TOKEN_URL, basicAuth, http, key, saveTokens, settings } from "./lib.ts";
+import { RuntimeErr, TOKEN_URL, basicAuth, http, key, saveTokens, settings, withStoreLock } from "./lib.ts";
 
 const REDIRECT_URI = "http://localhost:5005/callback";
 const SCOPES = "offline_access accounting.invoices.read accounting.contacts.read accounting.settings.read";
@@ -55,13 +55,14 @@ const r = await http(TOKEN_URL, {
   body: new URLSearchParams({ grant_type: "authorization_code", code: cap!.code!, redirect_uri: REDIRECT_URI,
     code_verifier: verifier, client_id: s.cid }),
 });
-const text = await r.text();
-if (r.status !== 200) die(`Exchange failed: ${r.status} ${text}`);
-const d = JSON.parse(text);
-saveTokens(s.store, {
+if (r.status !== 200) die(`Exchange failed: ${r.status} ${r.text}`);
+const d = JSON.parse(r.text);
+const tokens = {
   access_token: key(d, "access_token"),
   refresh_token: key(d, "refresh_token"),
   expires_at: Date.now() / 1000 + Number(d.expires_in ?? 1800),
-});
+};
+await withStoreLock(s.store, async () => saveTokens(s.store, tokens));
 console.log(`\nDone. Token saved to ${s.store}.`);
-console.log(`\nOptional bootstrap fallback:\n  export XERO_REFRESH_TOKEN="${d.refresh_token}"`);
+// The refresh token is a secret: point at it rather than printing it.
+console.log(`\nOptional bootstrap fallback: set XERO_REFRESH_TOKEN to the "refresh_token" value in that file.`);

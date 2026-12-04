@@ -12,3 +12,4 @@ node_modules/
 
 # xero-deep
 .xero_tokens.json
+.xero_tokens.json.*

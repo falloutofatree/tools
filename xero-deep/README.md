@@ -36,7 +36,7 @@ The plugin does not bundle the MCP server — you still need to complete the [Se
 1. In your checkout, pull and run `npm ci` (see [Install](#2-install)). The old `.venv` can be deleted.
 2. Re-register the MCP server with the absolute paths to `node` and `src/server.ts` (see [Running](#running)), replacing the old `.venv/bin/xero-deep` entry.
 
-The token store (`~/.xero-deep/tokens.json`) carries over as-is; no need to re-run init. The old commands map to `xero-deep` -> `node src/server.ts`, `xero-deep-init` -> `node src/init.ts`, `xero-deep-smoke` -> `node src/smoke.ts`.
+The token store (`~/.xero-deep/tokens.json`) carries over as-is; no need to re-run init. Error messages that pointed at `xero-deep-init` now name `node src/init.ts`, and HTTP timeouts are now 30s without progress (waiting for headers, or between body chunks) rather than 30s total. The old commands map to `xero-deep` -> `node src/server.ts`, `xero-deep-init` -> `node src/init.ts`, `xero-deep-smoke` -> `node src/smoke.ts`.
 
 ## Setup
 
@@ -75,7 +75,7 @@ Under the hood, `node src/init.ts`:
 - Builds the Xero authorize URL and starts a local listener on `http://localhost:5005/callback`.
 - Catches Xero's redirect after you approve consent and validates the OAuth `state` to prevent CSRF.
 - Exchanges the authorization code for an access token + refresh token.
-- Writes the token set atomically to `~/.xero-deep/tokens.json` (mode `0600`).
+- Writes the token set atomically to `~/.xero-deep/tokens.json` (mode `0600`). It does not print the refresh token; copy it from that file if you want the `XERO_REFRESH_TOKEN` fallback.
 
 ### 4. Persist env vars
 
@@ -163,8 +163,8 @@ Any MCP client that supports stdio servers can run xero-deep. Use the absolute `
 
 ## What's cached
 
-- **Refresh tokens**, in `~/.xero-deep/tokens.json` (mode 0600). Xero rotates the refresh token every time xero-deep exchanges it for a fresh access token, which happens whenever the cached access token is within 60 seconds of expiry (~30 min lifetime). The new value is written atomically (tmp + rename) so a crash mid-rotation can't leave a partial file. The exported `XERO_REFRESH_TOKEN` is only used to bootstrap the store if the file is missing.
-- **Tenant ID**, in memory for the process lifetime. Resolved once via `/connections` on the first API call.
+- **Refresh tokens**, in `~/.xero-deep/tokens.json` (mode 0600). Xero rotates the refresh token every time xero-deep exchanges it for a fresh access token, which happens whenever the cached access token is within 60 seconds of expiry (~30 min lifetime). The new value is written to a fresh `0600` tmp file, fsynced and renamed into place, so a crash mid-rotation can't leave a partial or world-readable file. Refreshes are serialized across processes by a `tokens.json.lock` file, so several clients (e.g. Cowork and Claude Code) can share one store: a process that finds a newer token on disk adopts it instead of refreshing again. Concurrent 401s trigger a single forced refresh. The exported `XERO_REFRESH_TOKEN` is only used to bootstrap the store if the file is missing.
+- **Tenant ID**, in memory for the process lifetime. Resolved once via `/connections` on the first API call (concurrent first calls share one lookup).
 
 No invoice or customer data is cached. Every `get_*` call hits Xero.
 
