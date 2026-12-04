@@ -24,15 +24,18 @@ console.log(`\nOpen this URL in a browser signed into Xero, approve consent:\n\n
 /** Bind localhost:5005, wait (10 min max) for a request carrying code or error, return its params. */
 const cap = await new Promise<Record<string, string | null> | null>((resolve) => {
   const srv = createServer((req, res) => {
-    const qs = new URL(req.url ?? "/", "http://localhost").searchParams;
+    const qs = URL.parse(req.url ?? "/", "http://localhost")?.searchParams ?? new URLSearchParams();
     const get = (k: string) => qs.getAll(k).find((v) => v !== "") ?? null; // parse_qs drops blanks
     const hit = get("code") !== null || get("error") !== null;
-    res.writeHead(200, { Connection: "close" }).end("Captured. You can close this tab.", () => {
-      if (hit) done(Object.fromEntries(["code", "state", "error", "error_description"].map((k) => [k, get(k)])));
-    });
+    const v = Object.fromEntries(["code", "state", "error", "error_description"].map((k) => [k, get(k)]));
+    res.writeHead(200, { Connection: "close" }).end("Captured. You can close this tab.");
+    if (hit) res.on("close", () => done(v)); // after the reply is flushed, or the client drops
   });
   const timer = setTimeout(() => done(null), 600_000);
+  let finished = false;
   function done(v: Record<string, string | null> | null) {
+    if (finished) return;
+    finished = true;
     clearTimeout(timer);
     srv.close();
     srv.closeAllConnections();

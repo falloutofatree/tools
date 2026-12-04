@@ -166,11 +166,13 @@ export class XeroAuth {
     });
     const text = await r.text();
     if (r.status !== 200) throw new RuntimeErr(`Refresh failed: HTTP ${r.status} ${cut(text, 200)}`);
-    const d = JSON.parse(text);
+    const d = JSON.parse(text), exp = Number(d.expires_in ?? 1800);
+    // Validate everything before replacing the in-memory tokens (Python raises first, too).
+    if (!Number.isFinite(exp)) throw new ValueErr(`could not convert string to float: ${pyRepr(String(d.expires_in))}`);
     this.tokens = {
       access_token: key(d, "access_token"),
       refresh_token: key(d, "refresh_token"),
-      expires_at: Date.now() / 1000 + Number(d.expires_in ?? 1800),
+      expires_at: Date.now() / 1000 + exp,
     };
     saveTokens(this.s.store, this.tokens);
   }

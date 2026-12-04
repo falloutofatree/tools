@@ -29,6 +29,12 @@ const ZOD = {
   boolean: z.preprocess((v) => typeof v === "string" ? BOOLS[v.toLowerCase()] ?? v : v === 0 || v === 1 ? v === 1 : v, z.boolean()),
 };
 
+// FastMCP json-parses string args for params not typed plain `str`, keeping null/arrays/objects.
+const preParse = (v: unknown) => {
+  if (typeof v !== "string") return v;
+  try { const j = JSON.parse(v); return j !== null && typeof j !== "object" ? v : j; } catch { return v; }
+};
+
 const tools = Object.entries(TOOLS).map(([name, t]) => {
   const properties: Record<string, object> = {}, shape: Record<string, z.ZodType> = {}, required: string[] = [];
   for (const [p, type, d] of t.params) {
@@ -36,7 +42,7 @@ const tools = Object.entries(TOOLS).map(([name, t]) => {
     properties[p] = d === undefined ? { title: title(p), type }
       : d === null ? { anyOf: [{ type }, { type: "null" }], default: null, title: title(p) }
       : { default: d, title: title(p), type };
-    shape[p] = d === undefined ? zt : d === null ? zt.nullable().default(null) : zt.default(d);
+    shape[p] = d === undefined ? zt : z.preprocess(preParse, d === null ? zt.nullable().default(null) : zt.default(d));
     if (d === undefined) required.push(p);
   }
   const def = {
