@@ -34,7 +34,7 @@ Get the API key and token from a Power-Up at https://trello.com/power-ups/admin.
 
 ## Script reference
 
-Source: `scripts/list_cards.ts` (entry point) and `scripts/lib.ts` (logic). Run it directly with `--help` for the full flag list.
+Source: `scripts/list_cards.ts`. Run it directly with `--help` for the full flag list.
 
 Common invocations:
 
