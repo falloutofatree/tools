@@ -4,10 +4,10 @@
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import {
-  closeSync, existsSync, fchmodSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, statSync,
-  unlinkSync, writeSync,
+  closeSync, existsSync, fchmodSync, fsyncSync, linkSync, mkdirSync, openSync, readFileSync, renameSync, statSync,
+  unlinkSync, writeFileSync, writeSync,
 } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, hostname } from "node:os";
 import { dirname, join } from "node:path";
 
 declare global {
@@ -23,7 +23,7 @@ const API_BASE = "https://api.xero.com/api.xro/2.0";
 export const DEFAULT_PAGE_SIZE = 100;
 const MAX_PAGE_SIZE = 1000;
 const TIMEOUT_MS = 30_000; // per phase: until response headers, then between body chunks
-const LOCK_STALE_MS = 120_000;
+const LOCK_STALE_MS = 60_000; // a refresh holds the lock for one HTTP call
 export const INIT_CMD = "node src/init.ts";
 
 // Error classes mirror the Python exception types the tools catch (RuntimeError, ValueError).
@@ -152,34 +152,46 @@ export function saveTokens(path: string, t: Tokens) {
     throw e;
   }
   closeSync(fd);
-  renameSync(tmp, path);
+  try { renameSync(tmp, path); } catch (e) { try { unlinkSync(tmp); } catch {} throw e; }
   try { const d = openSync(dirname(path), "r"); try { fsyncSync(d); } finally { closeSync(d); } } catch {}
 }
 
 const readStore = (path: string) => { try { return JSON.parse(readFileSync(path, "utf8")); } catch { return null; } };
 const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch (e) { return (e as any).code === "EPERM"; } };
+const nonce = () => randomBytes(4).toString("hex");
 
-/** Cross-process lock on the token store (O_EXCL lock file holding our pid). A lock whose
- *  holder is gone, or older than 2 min, is taken over. Serializes refreshes between processes. */
+/** Remove `lock` if stale: older than LOCK_STALE_MS, or its holder (same host) is gone. It is moved
+ *  aside first and put back if it turns out to be a fresh lock taken in the meantime. */
+function takeOverIfStale(lock: string) {
+  try {
+    const held = readFileSync(lock, "utf8"), [host, pid] = held.split(":");
+    if (Date.now() - statSync(lock).mtimeMs <= LOCK_STALE_MS && !(host === hostname() && !alive(Number(pid)))) return;
+    const moved = `${lock}.${nonce()}.stale`;
+    renameSync(lock, moved);
+    if (readFileSync(moved, "utf8") !== held) { try { linkSync(moved, lock); } catch {} }
+    unlinkSync(moved);
+  } catch {}
+}
+
+/** Cross-process lock on the token store, so only one process refreshes at a time. The lock file
+ *  (host:pid:nonce) is created atomically with its contents via link(), and only its owner removes it. */
 export async function withStoreLock<T>(path: string, fn: () => Promise<T>): Promise<T> {
-  const lock = path + ".lock";
+  const lock = path + ".lock", me = `${hostname()}:${process.pid}:${nonce()}`, mine = `${lock}.${nonce()}.new`;
   mkdirSync(dirname(path), { recursive: true });
-  while (true) {
-    try {
-      const fd = openSync(lock, "wx", 0o600);
-      writeSync(fd, String(process.pid));
-      closeSync(fd);
-      break;
-    } catch (e) {
-      if ((e as any).code !== "EEXIST") throw e;
-      try {
-        const pid = Number(readFileSync(lock, "utf8"));
-        if ((pid && !alive(pid)) || Date.now() - statSync(lock).mtimeMs > LOCK_STALE_MS) unlinkSync(lock);
-      } catch {}
-      await sleep(0.1);
+  try {
+    for (const deadline = Date.now() + 2 * LOCK_STALE_MS; ; await sleep(0.1)) {
+      writeFileSync(mine, me, { mode: 0o600 }); // fresh mtime: the link shares this inode
+      try { linkSync(mine, lock); break; } catch (e) {
+        const code = (e as any).code; // Windows reports a delete-pending lock as EPERM
+        if (code !== "EEXIST" && !(code === "EPERM" && process.platform === "win32")) throw e;
+      }
+      if (Date.now() > deadline) throw new RuntimeErr("Token store is locked by another process; try again.");
+      takeOverIfStale(lock);
     }
+  } finally { try { unlinkSync(mine); } catch {} }
+  try { return await fn(); } finally {
+    try { if (readFileSync(lock, "utf8") === me) unlinkSync(lock); } catch {}
   }
-  try { return await fn(); } finally { try { unlinkSync(lock); } catch {} }
 }
 
 /** FIFO async semaphore; n=1 is a lock (asyncio.Semaphore / asyncio.Lock). */
