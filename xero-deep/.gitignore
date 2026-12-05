@@ -1,10 +1,5 @@
-# Python
-__pycache__/
-*.pyc
-*.pyo
-*.egg-info/
-.venv/
-.ruff_cache/
+# Dependencies
+node_modules/
 
 # Editor / OS
 .DS_Store
@@ -17,3 +12,4 @@ __pycache__/
 
 # xero-deep
 .xero_tokens.json
+.xero_tokens.json.*

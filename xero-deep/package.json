@@ -1,0 +1,22 @@
+{
+  "name": "xero-deep",
+  "version": "2.0.0",
+  "private": true,
+  "description": "MCP server exposing invoice-level and per-customer data from Xero.",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": "^22.18.0 || >=24.3.0"
+  },
+  "scripts": {
+    "typecheck": "tsc"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^22.18.0",
+    "typescript": "^5.9.0"
+  }
+}
