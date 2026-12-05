@@ -4,6 +4,8 @@ node_modules/
 
 # Deploy tooling (local CLI state and local secrets)
 .aws-sam/
+.clasp.json
+.clasprc.json
 .dev.vars*
 .firebase/
 .netlify/
