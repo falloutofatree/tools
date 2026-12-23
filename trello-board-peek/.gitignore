@@ -1,6 +1,0 @@
-.env
-.env.local
-.env.*.local
-.envrc
-node_modules/
-.DS_Store
