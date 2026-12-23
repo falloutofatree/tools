@@ -1,11 +1,21 @@
+# Shopify
+config/settings_data.json
+.shopify/
+.shopify.lock
+shopify.theme.toml
+
+# AI Tools
+*.local.*
+**/.*/worktrees/
+AGENTS.override.md
+
 # Dependencies
 .venv/
 node_modules/
 
-# Deploy tooling (local CLI state and local secrets)
+# Deploy tooling
 .aws-sam/
-.clasp.json
-.clasprc.json
+.clasp*.json
 .dev.vars*
 .firebase/
 .netlify/
@@ -17,21 +27,18 @@ node_modules/
 *~
 .#*
 \#*#
-**/.claude/settings.local.json
-.idea/shelf/
-.idea/usage.statistics.xml
-.idea/workspace.xml
+.idea/
 *.sublime-workspace
-*.swo
-*.swp
+*.sw[op]
 .vs/
 
 # Environment / Secrets
+client_secret*.json
+credentials.json
 .env*
-id_dsa
-id_ecdsa
-id_ed25519
-id_rsa
+id_ecdsa*
+id_ed25519*
+id_rsa*
 *.key
 *.p12
 *.pem
@@ -39,7 +46,7 @@ id_rsa
 
 # Logs
 *.log
-*.log.*
+*.log[-.]*
 logs/
 
 # OS Junk
@@ -50,36 +57,17 @@ desktop.ini
 Thumbs.db
 
 # Temp / Cache
+.*cache
 *.bak
 *.cache
-.cache/
 *.orig
 __pycache__/
 *temp/
-*.tmp
-*tmp/
+*tmp
 
-###############################################################################
-# Exceptions (git uses the last matching rule, so these must stay at the end)
-###############################################################################
-
-# Examples / Templates (always tracked)
+# Exceptions (must stay last)
 !*.example
 !*.sample
 !*.template
-
-# Exceptions: fixtures (test data, never real credentials)
-!**/fixtures/**/*.key
-!**/fixtures/**/*.p12
-!**/fixtures/**/*.pem
-!**/fixtures/**/*.pfx
-!**/fixtures/**/id_dsa
-!**/fixtures/**/id_ecdsa
-!**/fixtures/**/id_ed25519
-!**/fixtures/**/id_rsa
-
-# Exceptions: public certs
-# Certificates are public, so *.crt is not ignored. PEM files are ambiguous (could be a private
-# key), so only PEMs named *.cert.pem or *.pub.pem are re-included.
 !*.cert.pem
 !*.pub.pem
